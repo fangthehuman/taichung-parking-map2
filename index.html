@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>台中市路邊車位即時地圖</title>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <style>
+        body { margin: 0; padding: 0; font-family: "微軟正黑體", sans-serif; }
+        #map { width: 100vw; height: 100vh; }
+        
+        /* 狀態列面板的樣式 */
+        #status-panel {
+            position: absolute;
+            top: 20px;
+            right: 20px;
+            background: rgba(255, 255, 255, 0.95);
+            padding: 15px;
+            border-radius: 8px;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.3);
+            z-index: 1000; /* 確保面板浮在地圖最上層 */
+            min-width: 200px;
+        }
+        
+        #status-panel h3 {
+            margin: 0 0 10px 0;
+            font-size: 16px;
+            color: #333;
+        }
+
+        .status-text {
+            font-size: 14px;
+            color: #555;
+            margin-bottom: 5px;
+        }
+
+        #update-time {
+            font-weight: bold;
+            color: #2980b9;
+        }
+
+        /* 刷新按鈕樣式 */
+        #refresh-btn {
+            margin-top: 10px;
+            width: 100%;
+            padding: 8px;
+            background-color: #3498db;
+            color: white;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-weight: bold;
+            transition: background-color 0.3s;
+        }
+
+        #refresh-btn:hover {
+            background-color: #2980b9;
+        }
+
+        #refresh-btn:disabled {
+            background-color: #bdc3c7;
+            cursor: not-allowed;
+        }
+
+        /* 圖例樣式 */
+        .legend {
+            margin-top: 15px;
+            font-size: 13px;
+            border-top: 1px solid #eee;
+            padding-top: 10px;
+        }
+        .legend-item {
+            display: flex;
+            align-items: center;
+            margin-bottom: 4px;
+        }
+        .legend-color {
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+            margin-right: 8px;
+            border: 1px solid #fff;
+            box-shadow: 0 0 0 1px #ccc;
+        }
+    </style>
+</head>
+<body>
+    <div id="map"></div>
+    
+    <div id="status-panel">
+        <h3>📍 車位即時監控</h3>
+        <div class="status-text">最後更新時間：</div>
+        <div class="status-text" id="update-time">載入中...</div>
+        
+        <button id="refresh-btn" onclick="manualUpdate()">手動刷新</button>
+        
+        <div class="legend">
+            <div class="legend-item">
+                <div class="legend-color" style="background: #2ecc71;"></div>
+                <span>空位 (可停車)</span>
+            </div>
+            <div class="legend-item">
+                <div class="legend-color" style="background: #e74c3c;"></div>
+                <span>有車 (被佔用)</span>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const map = L.map('map').setView([24.170, 120.640], 16);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            attribution: '© OpenStreetMap contributors'
+        }).addTo(map);
+
+        const targetSection = "0986806";
+        const targetDirections = {
+            "對面": ["08000", "08200", "08400", "08600", "08800", "09000", "09200", "09400", "09600", "09800", "10000"],
+            "對對面1": ["01100", "01300", "01500", "01700", "01900", "02100", "02300", "02500", "02700", "02900"],
+            "對對面2": ["03100", "03300", "03500", "03700", "03900", "04100"],
+            "旁邊": ["03200", "03400", "03600", "03800", "04000", "04200", "04400", "04600", "04800", "05000", "05200", "05400", "05600", "05800", "06000", "06200", "06400", "06600", "06800", "07000", "07200", "07400", "07600", "07800"]
+        };
+
+        let currentMarkers = [];
+        let isFirstLoad = true;
+        const timeDisplay = document.getElementById('update-time');
+        const refreshBtn = document.getElementById('refresh-btn');
+
+        async function updateMap() {
+            try {
+                // 更新 UI 狀態
+                refreshBtn.disabled = true;
+                refreshBtn.innerText = "更新中...";
+                timeDisplay.style.color = "#95a5a6";
+
+                const response = await fetch("https://newdatacenter.taichung.gov.tw/api/v1/no-auth/resource.download?rid=1744bc00-cd16-48f3-9632-309f364662bb");
+                const data = await response.json();
+
+                currentMarkers.forEach(marker => map.removeLayer(marker));
+                currentMarkers = [];
+
+                let sectionStatus = {};
+                data.forEach(item => {
+                    if (item.Section_ID === targetSection) {
+                        sectionStatus[parseInt(item.PS_ID)] = item;
+                    }
+                });
+
+                let lats = [], lngs = [];
+
+                for (const [direction, slots] of Object.entries(targetDirections)) {
+                    slots.forEach(slot => {
+                        const slotInt = parseInt(slot);
+                        if (sectionStatus[slotInt]) {
+                            const item = sectionStatus[slotInt];
+                            const lat = parseFloat(item.Lat);
+                            const lng = parseFloat(item.Lng);
+                            const isOccupied = (item.status === "1");
+
+                            if (!isNaN(lat) && !isNaN(lng)) {
+                                lats.push(lat);
+                                lngs.push(lng);
+
+                                const markerColor = isOccupied ? "#e74c3c" : "#2ecc71";
+                                const statusText = isOccupied ? "❌ 有車" : "🟢 空位";
+                                
+                                const marker = L.circleMarker([lat, lng], {
+                                    radius: 8, // 稍微縮小一點圓點，讓密集的車位更好辨識
+                                    fillColor: markerColor,
+                                    color: "#fff",
+                                    weight: 2,
+                                    opacity: 1,
+                                    fillOpacity: 0.9
+                                });
+
+                                marker.bindPopup(`<b>分類：</b>${direction}<br><b>車位：</b>${item.PS_ID}<br><b>狀態：</b>${statusText}`);
+                                marker.addTo(map);
+                                currentMarkers.push(marker);
+                            }
+                        }
+                    });
+                }
+
+                if (isFirstLoad && lats.length > 0) {
+                    const bounds = L.latLngBounds(lats.map((lat, i) => [lat, lngs[i]]));
+                    map.fitBounds(bounds, { padding: [50, 50] });
+                    isFirstLoad = false;
+                }
+
+                // 更新成功後恢復 UI 狀態
+                const now = new Date();
+                timeDisplay.innerText = now.toLocaleTimeString();
+                timeDisplay.style.color = "#2980b9";
+                refreshBtn.disabled = false;
+                refreshBtn.innerText = "手動刷新";
+
+            } catch (error) {
+                console.error("❌ 取得資料失敗：", error);
+                timeDisplay.innerText = "更新失敗！請重試";
+                timeDisplay.style.color = "#e74c3c";
+                refreshBtn.disabled = false;
+                refreshBtn.innerText = "重新連線";
+            }
+        }
+
+        // 綁定給按鈕的函數，加入一點點延遲避免連點
+        function manualUpdate() {
+            if(!refreshBtn.disabled) {
+                updateMap();
+            }
+        }
+
+        updateMap();
+        setInterval(updateMap, 60000); 
+
+    </script>
+</body>
+</html>
